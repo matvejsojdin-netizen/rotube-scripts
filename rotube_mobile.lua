@@ -13179,8 +13179,8 @@ end
 -- Walk to labelled terminals using the character controller and the map's navigation mesh.
 local routes={
     {title="Search Listings",menu={"searchlistings","searchtrades"},map={"searchlistings","searchtrades","searchterminal","tradesearch"}},
-    {title="Post Listing",menu={"createlistings","createlisting","postlisting","newlisting"},map={"createlistings","createlisting","postlisting","posttrades","createtrades","listingterminal"}},
-    {title="Входящие",menu={"viewoffer","viewoffers","incomingoffers","offersreceived","receivedoffers","mylistings"},map={"viewoffers","incomingoffers","offersreceived","mylistings"}}
+    {title="Post Listing",menu={"postalisting","createlistings","createlisting","newlisting"},map={"robotodd","maketrades","postalisting","createlistings","createlisting","postlisting","posttrades","createtrades","listingterminal"}},
+    {title="Входящие",menu={"viewoffer","viewoffers","viewmylistings","incomingoffers","offersreceived","receivedoffers","mylistings"},map={"viewoffers","incomingoffers","offersreceived","mylistings"}}
 }
 local function positionOf(o)
     if o:IsA("BasePart") then return o.Position end
@@ -13196,6 +13196,7 @@ local function anchor(o)
     end
 end
 local function rank(label,phase)
+    if phase==2 and label:gsub("%p","")=="robotodd" then return -15 end
     for i,word in ipairs(routes[phase].map) do
         if label==word or label==word.."app" or label==word.."npc" or label==word.."sign" then
             return i
@@ -13277,7 +13278,7 @@ local function navigate(j,one)
         end
     end
     local phone=one("tradinghubphone") or one("tradephone") or one("tradingphone")
-    if phone and not j.phoneOpened then
+    if j.phase~=2 and phone and not j.phoneOpened then
         halt(j)
         if press(phone) then
             j.phoneOpened=true
@@ -13434,6 +13435,66 @@ local function slotAdvance(side)
     end
     return false
 end
+local function payListing(j,labels,one)
+    local now=os.clock()
+    if now-j.postedAt>24 then stop("Публикация не подтверждена · повторной оплаты нет") return end
+    local msg=labels["wanttopostthislistingfor100bucks?"] or labels.wanttopostthislistingfor100bucks
+    if j.paymentSent then
+        local success=labels["successfullypostedlisting!"] or labels.successfullypostedlisting
+        if success then
+            progress.Text="Listing posted - Okay"
+            local okay=one("okay")
+            if not okay or not okay.Active or not okay.Interactable or j.okaySent then return end
+            local scope=success.Parent
+            while scope and scope~=root and not scope:IsA("ScreenGui") do
+                if okay:IsDescendantOf(scope) then
+                    if job==j and visible(success) and visible(okay) then
+                        j.okaySent=press(okay)
+                    end
+                    return
+                end
+                scope=scope.Parent
+            end
+            return
+        end
+        if not msg and (labels.mylistings or labels.viewmylistings or labels.listingposted) then
+            j.postedAt=nil
+            j.phase=3
+            j.target=nil
+            j.sent=nil
+            j.waitUntil=0
+            j.acceptOnly=false
+            progress.Text="Проверяю Offers"
+        else progress.Text="Жду My Listings после оплаты" end
+        return
+    end
+    if not msg then
+        j.feeDialog=nil
+        for k in pairs(labels) do
+            if k:find("wanttopostthislistingfor",1,true) then stop("Цена отличается от 100 Bucks") return end
+        end
+        progress.Text="Жду подтверждение на 100 Bucks"
+        return
+    end
+    if j.feeDialog~=msg then j.feeDialog=msg j.feeAt=now end
+    local yes,cancel=one("yes"),one("cancel")
+    local scope=msg.Parent
+    while scope and scope~=root and not scope:IsA("ScreenGui") do
+        if yes and cancel and yes~=cancel and yes:IsDescendantOf(scope) and cancel:IsDescendantOf(scope) then
+            if now-j.feeAt<2 then
+                progress.Text="Оплата 100 Bucks через "..math.ceil(2-now+j.feeAt).." с"
+                return
+            end
+            if not yes.Active or not yes.Interactable then return end
+            if job~=j or not visible(msg) or not visible(cancel) then return end
+            j.paymentSent=true
+            if not press(yes) then stop("Не удалось подтвердить оплату · проверьте My Listings") end
+            return
+        end
+        scope=scope.Parent
+    end
+    progress.Text="Жду Yes и Cancel в окне оплаты"
+end
 local function step(j)
     local focused=input:GetFocusedTextBox()
     if gs.MenuIsOpen or (focused and not j.pick) then halt(j) j.stable=nil return end
@@ -13473,6 +13534,7 @@ local function step(j)
         end
     end
     if focused then return end
+    if j.postedAt then payListing(j,labels,one) return end
     if j.variant then variantStep(j,labels.additem) return end
     if j.pick then
         if j.column==2 and one("pets") and (labels.journal or labels.vehicles or labels.petwear) and not j.petsClicked then
@@ -13507,14 +13569,30 @@ local function step(j)
     j.retry=nil
     local actionName,button
     if j.phase==3 then
+        if labels.mylistings and one("offers") and not one("acceptoffer") and not one("accept") then
+            halt(j)
+            if os.clock()<(j.waitUntil or 0) then return end
+            local offers=one("offers")
+            if offers:FindFirstAncestorOfClass("ScreenGui")==labels.mylistings:FindFirstAncestorOfClass("ScreenGui") and press(offers) then
+                j.waitUntil=os.clock()+3
+                j.openedOffers=true
+                j.sent=nil
+                progress.Text="Открываю Offers"
+            end
+            return
+        end
         local accept=one("acceptoffer") or one("accept")
         local decline=one("declineoffer") or one("decline")
-        local context=labels.offersreceived or labels.incomingoffer or labels.viewoffers or labels.receivedoffers or labels.incomingoffers or labels.mylistings or labels.listingoffers
+        local context=labels.offersreceived or labels.incomingoffer or labels.viewoffers or labels.receivedoffers or labels.incomingoffers or labels.mylistings or labels.listingoffers or (j.openedOffers and labels.offers)
         if not accept or not decline or not context then
             j.stable=nil
             if accept or decline or buttons.acceptoffer or buttons.declineoffer then
                 halt(j)
                 progress.Text="Откройте один входящий оффер листинга"
+                return
+            end
+            if j.openedOffers and not one("viewoffer") and not one("viewmylistings") then
+                progress.Text="Жду входящие предложения"
                 return
             end
             if labels.incomingoffer or labels.incomingoffers or labels.offersreceived then
@@ -13610,15 +13688,29 @@ local function step(j)
     j.keyAttempts=0
     local dialog=actionName=="review" or actionName=="makeoffer"
     local a,b=columns(button,dialog and "yougive" or "you",dialog and "theygive" or "them")
+    if actionName=="review" and not a then a,b=columns(button,"you","them") end
     if not a then j.stable=nil progress.Text="Не удалось разделить стороны сделки" return end
     local give,addA,whyA=readSide(a,not dialog or actionName=="makeoffer")
     local receive,addB,whyB=readSide(b,not dialog)
     -- Search drafts only. A moved plus marks filled slots even for icon-only cards.
-    if actionName=="search" then
+    if actionName=="search" or actionName=="postlisting" then
         local function draft(side,add,items,index,wanted)
             if items and #items>0 then return items end
             -- Search only: the slot may be an unnamed image after Add rebuilds the column.
-            if #wanted==1 and (slotAdvance(side) or (j.column==index and j.chosen==wanted[1] and j.draft and j.draft[index] and select(2,rowIcons(side))==1)) then
+            if actionName=="postlisting" then
+                local record=j.draft and j.draft[index]
+                if not record then
+                    if slotAdvance(side) then return nil end
+                    return items
+                end
+                if #wanted==1 and slotAdvance(side) and (record.confirmed==1 or (j.column==index and j.chosen==wanted[1])) then
+                    local base=wanted[1]:gsub(" [NMFR]+$","")
+                    if cardVariant(base,side):lower()~=wanted[1]:lower() then return nil end
+                    record.confirmed=1
+                    return table.clone(wanted)
+                end
+            end
+            if actionName=="search" and #wanted==1 and (slotAdvance(side) or (j.column==index and j.chosen==wanted[1] and j.draft and j.draft[index] and select(2,rowIcons(side))==1)) then
                 local base=wanted[1]:gsub(" [NMFR]+$","")
                 local variant=cardVariant(base,side):lower()
                 if variant==wanted[1]:lower() or (variant==base:lower() and j.column==index and j.chosen==wanted[1]) then
@@ -13659,6 +13751,7 @@ local function step(j)
     local final=button
     if actionName=="review" then
         local x,y=columns(one("declineoffer") or one("decline"),"yougive","theygive")
+        if not x then x,y=columns(one("declineoffer") or one("decline"),"you","them") end
         if x~=a or y~=b then j.stable=nil progress.Text="Не удалось проверить карточку оффера" return end
         if left~=true then j.stable=nil progress.Text="Ваши предметы отличаются от листинга" return end
         local accept,delta=decide(give,receive,j.want,j.minimum)
@@ -13671,6 +13764,7 @@ local function step(j)
         if not accept then
             final=one("declineoffer") or one("decline")
             local x,y=columns(final,"yougive","theygive")
+            if not x then x,y=columns(final,"you","them") end
             if x~=a or y~=b then stop("Не удалось проверить кнопку отказа") return end
         end
         progress.Text=(accept and "Принять" or "Отклонить").." · разница "..number(delta)
@@ -13688,7 +13782,7 @@ local function step(j)
         local target=index==1 and addA or nil
         if index==2 then target=addB end
         
-        if actionName=="search" and target then
+        if (actionName=="search" or actionName=="postlisting") and target then
             j.draft=j.draft or {}
             local side=index==1 and a or b
             if not j.draft[index] then
@@ -13724,12 +13818,9 @@ local function step(j)
     if not press(final) then return end
     j.stable=nil
     if actionName=="postlisting" then
-        j.phase=3
-        j.phoneOpened=nil
-        j.acceptOnly=true
+        j.postedAt=os.clock()
         j.target=nil
-        j.waitUntil=os.clock()+2
-        progress.Text="Нажато Post Listing · ищу входящие"
+        progress.Text="Жду окно оплаты листинга"
     elseif actionName=="review" then
         if final==button then stop("Нажато Accept · проверьте результат")
         else j.sent=sig progress.Text="Нажато Decline · жду другой оффер" end
@@ -13767,7 +13858,12 @@ listen(start.Activated,function()
                 stop("Ошибка ввода или чтения · см. консоль")
                 return
             end
-            task.wait(j.walker and 0.25 or 0.65)
+            local delay=j.walker and 0.25 or 0.65
+            if j.feeDialog and not j.paymentSent then
+                local remaining=2-(os.clock()-j.feeAt)
+                if remaining>0 then delay=math.min(delay,remaining) end
+            end
+            task.wait(delay)
         end
         if job==j then stop("Меню скрыто · остановлено") end
     end)
@@ -15768,6 +15864,39 @@ return onCare,function()
 end
 end
 
+-- Only handle invitations with a request message and paired actions in one dialog.
+local function declineInvitation(buttons,visible,readButton,click,key,gui)
+    local no={"decline","declinetrade","declinerequest","отклонить","отказать"}
+    local yes={"accept","accepttrade","acceptrequest","принять"}
+    for button in pairs(buttons) do
+        if not readButton(button,no,true) then continue end
+        local scope=button.Parent
+        while scope and scope~=gui and not scope:IsA("ScreenGui") do
+            local request,accept,blocked=false,false,false
+            for _,o in ipairs(scope:GetDescendants()) do
+                if not visible(o) then continue end
+                if o:IsA("GuiButton") then
+                    if o~=button and readButton(o,no,true) then blocked=true break end
+                    if readButton(o,yes,true) then accept=true end
+                end
+                if o:IsA("TextLabel") or o:IsA("TextButton") then
+                    local t=key(o.ContentText or o.Text)
+                    if t:find("offer",1,true) or t:find("listing",1,true) or t=="yougive" or t=="theygive"
+                        or t=="confirm" or t=="подтвердить" then blocked=true break end
+                    if t:match("sentyouatraderequest$") or t:match("wantstotradewithyou$")
+                        or t:match("wouldliketotradewithyou$") or t:match("^traderequestfrom.+")
+                        or t:match("хочетобменятьсясвами$") or t:match("хочетторговатьсвами$")
+                        or t:match("отправилвамзапроснаобмен$") or t:match("^запроснаобменот.+") then request=true end
+                end
+            end
+            if blocked then break end
+            if request and accept then return click(button,"DeclineRequest") end
+            if accept and key(scope.Name):find("app$") then break end
+            scope=scope.Parent
+        end
+    end
+    return false
+end
 local function runMobile()
 local CONFIG: any = {
     TradeIcons = {}, HoverHold = 1, TooltipWait = 1.6, HoverRetry = 1.5, TooltipRetry = 4, ToastTime = 3.8, TradeStable = 3, TradePoll = 0.3,
@@ -15866,7 +15995,7 @@ menu.Parent = gui
 local alive, connections, warnings, paths = true, {}, {}, {}
 local Trade, Currency = {}, {gained = 0}
 local api = {Trade = Trade, Core = Core, Currency = Currency, CONFIG = CONFIG}
-local state, due = {}, {}
+local state, due = {DeclineRequests=true}, {}
 local function listen(signal, fn)
     table.insert(connections, signal:Connect(fn))
 end
@@ -16234,7 +16363,7 @@ local manual=false
 local function resize()
     local screen=menu.AbsoluteSize
     local width=math.clamp((screen.X or 360)-24,1,326)
-    local content=manual and 692 or 584
+    local content=manual and 742 or 634
     local top=mobile and 60 or 12
     local h=math.clamp(screen.Y-top-10,1,content)
     frame.Size=UDim2.fromOffset(width,h)
@@ -16269,12 +16398,23 @@ local function toggle(id:string,name:string,y:number)
     local flag=element(b,"TextLabel","ВЫКЛ",8,28,rgb(48,60,79),subtle,11)
     flag.Size=UDim2.fromOffset(56,28)
     flag.Position=UDim2.new(1,-65,0,8)
+    if id=="DeclineRequests" then
+        flag.Text="ВКЛ"
+        flag.TextColor3=rgb(11,54,46)
+        flag.BackgroundColor3=accent
+        local function placeToggle()
+            b.Position=UDim2.fromOffset(14,manual and 634 or 531)
+        end
+        listen(frame:GetPropertyChangedSignal("CanvasSize"),placeToggle)
+        placeToggle()
+    end
     listen(b.Activated,function()
         if not alive then return end
         state[id]=not state[id]
         flag.Text=state[id] and "ВКЛ" or "ВЫКЛ"
         flag.TextColor3=state[id] and rgb(11,54,46) or subtle
         flag.BackgroundColor3=state[id] and accent or rgb(48,60,79)
+        if id=="DeclineRequests" then return end
         if id=="Care" then onCare(state.Care) return end
         if id=="Currency" then
             Currency.source,Currency.last=nil,nil
@@ -16285,6 +16425,7 @@ local function toggle(id:string,name:string,y:number)
         end
     end)
 end
+toggle("DeclineRequests","Автоотклонение трейдов",531)
 toggle("Currency","Учёт валюты",120)
 toggle("Profit","Автотрейд по цене",170)
 toggle("Pick","Автодобавление питомца",220)
@@ -16386,7 +16527,7 @@ unloadButton.Position=UDim2.new(0.6,4,0,378)
 hub,refreshHub=buildHub(menu,gui,CONFIG,Market,frame,launcher,mobile,function(t,y,h,b,c,fn)
     local btn=action(t,y,h,b,c,fn)
     local function reposition()
-        btn.Position=UDim2.fromOffset(14,manual and 634 or 531)
+        btn.Position=UDim2.fromOffset(14,manual and 684 or 581)
     end
     listen(giveBox:GetPropertyChangedSignal("Visible"),reposition)
     reposition()
@@ -17006,6 +17147,11 @@ local function tickAll()
         if initial then return end
     end
     if probe and now>=probe.deadline+1 then finishProbe() end
+    if state.DeclineRequests then
+        schedule("DeclineRequests",0.45,function()
+            declineInvitation(buttons,visible,readButton,click,key,gui)
+        end,now)
+    end
     schedule('Estimate', (state.Care and not state.Profit and not state.Pick) and 1 or CONFIG.TradePoll, autoEstimate, now)
     if state.Currency or frame.Visible then schedule("Currency", CONFIG.Currency, money, now) end
     if state.Care then schedule("Care",CONFIG.Tick,careTick,now) end
