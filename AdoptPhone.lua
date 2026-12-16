@@ -12839,7 +12839,7 @@ local function addControl(container,editing)
     return candidate or (not occupied and not ambiguous and first or nil)
 end
 local badgeCodes={neon="N",meganeon="M",mega="M",fly="F",flyable="F",ride="R",rideable="R"}
-local function cardVariant(name,button)
+local function cardVariant(name,button,shown)
     local base,tag=name:match("^(.-) ([NMFR]+)$")
     local flags={}
     local function collect(s)
@@ -12848,7 +12848,7 @@ local function cardVariant(name,button)
     end
     collect((tag or ""):lower())
     for _,child in ipairs(button:GetDescendants()) do
-        if visible(child) then
+        if (shown or visible)(child) then
             collect(textKey(child))
             collect((key(child.Name):gsub("icon",""):gsub("badge",""):gsub("indicator","")))
         end
@@ -13590,13 +13590,23 @@ do
         expires=os.clock()+1.8
     end)
     local function hoverPrice(slot)
+        local function shown(o)
+            if not visible(o) then return false end
+            if o.IsA then
+                if (o:IsA("ImageLabel") or o:IsA("ImageButton")) and o.ImageTransparency==1 then return false end
+                if (o:IsA("TextLabel") or o:IsA("TextButton")) and o.TextTransparency==1 then return false end
+            end
+            return true
+        end
         local base,flags=nil,{}
         local function addName(raw)
             if not raw or raw=="?" then return true end
             local name=raw:lower():gsub("<.->",""):match("^%s*(.-)%s*$")
-            if name:match("^mega neon ") then flags.M=true name=name:sub(11)
-            elseif name:match("^neon ") then flags.N=true name=name:sub(6) end
+            local prefix
+            if name:match("^mega neon ") then prefix="M" name=name:sub(11)
+            elseif name:match("^neon ") then prefix="N" name=name:sub(6) end
             if not prices[name] then return true end
+            if prefix then flags[prefix]=true end
             local plain,tag=name:match("^(.-) ([nmfr]+)$")
             if plain and prices[plain] then
                 name=plain
@@ -13608,13 +13618,13 @@ do
         end
         if not addName(item(slot)) then return end
         for _,child in ipairs(slot:GetDescendants()) do
-            if visible(child) and not addName(item(child)) then return end
+            if shown(child) and not addName(item(child)) then return end
         end
         -- Never merge another card's tooltip flags into a known slot.
         if not base then
             local tipRoot
             for label in pairs(tipLabels) do
-                if visible(label) then
+                if shown(label) then
                     local node=label.Parent
                     while node and node~=root do
                         local id=key(node.Name)
@@ -13632,7 +13642,14 @@ do
         end
         if not base then return end
         local suffix=(flags.M and "M" or flags.N and "N" or "")..(flags.F and "F" or "")..(flags.R and "R" or "")
-        local name=cardVariant(base..(suffix=="" and "" or " "..suffix),slot):lower()
+        local variant=slot.GetAttribute and slot:GetAttribute("Variant")
+        local icons=cardVariant(base,slot,shown):match(" ([NMFR]+)$")
+        if type(variant)=="string" and variant:upper():match("^[NMFR]+$") then
+            suffix=variant:upper()
+        elseif icons then
+            suffix=icons
+        end
+        local name=base..(suffix=="" and "" or " "..suffix:lower())
         local row=config.Prices[name]
         if row then return (row[2] or name).."  ·  "..number(math.round(row[1]*1000000)).." Shark" end
     end
@@ -13644,7 +13661,7 @@ do
             local node,slot,trade=obj,nil,false
             while node and node~=root do
                 local id=key(node.Name)
-                if id:find("trading") or id:find("trade") or id:find("listing") or id:find("offer") then trade=true end
+                if id:find("trading") or id:find("trade") or id:find("listing") or id:find("offer") or id:find("backpack") or id:find("inventory") then trade=true end
                 if node:IsA("GuiObject") then
                     local size=node.AbsoluteSize
                     if size.X>=32 and size.X<=160 and math.abs(size.X-size.Y)<size.X*0.18 then
@@ -15008,9 +15025,10 @@ end
 
 local title=element(frame,"TextLabel","Обмены",6,40,nil,white,20)
 title.TextXAlignment=Enum.TextXAlignment.Left
-local version=element(frame,"TextLabel","PHONE",6,40,nil,accent,12)
-version.Size=UDim2.fromOffset(74,40)
-version.Position=UDim2.new(1,-86,0,6)
+local version=element(frame,"TextButton","Весь инв.",4,44,card,accent,13)
+version.Size=UDim2.fromOffset(146,44)
+version.Position=UDim2.new(1,-156,0,4)
+version.TextWrapped=true
 local function metric(label:string,right:boolean,color:any): any
     local tile=element(frame,"TextLabel","",50,62,card,color,18)
     tile.Size=UDim2.new(0.5,-18,0,62)
@@ -15152,6 +15170,75 @@ function Market.compare(left, right)
     return {give=a, receive=b, delta=b.value-a.value, percent=a.value>0 and (b.value/a.value-1)*100 or nil}
 end
 api.Market = Market
+do
+    local function inventoryTotal(bag,db,prices)
+        local sum,known,missing=0,0,0
+        local seen={}
+        for category,items in pairs(bag) do
+            if type(items)~="table" then continue end
+            local catalog=db[category] or {}
+            for _,entry in pairs(items) do
+                if type(entry)~="table" then missing+=1 continue end
+                if entry.unique then
+                    if seen[entry.unique] then continue end
+                    seen[entry.unique]=true
+                end
+                local kind=entry.kind or entry.id
+                local info=catalog[kind] or catalog[entry.id] or {}
+                local name=info.name or info.display_name or entry.display_name or kind
+                local count=tonumber(entry.quantity or entry.count) or 1
+                if count<1 or count%1~=0 then missing+=1 continue end
+                local p=entry.properties or {}
+                local suffix=""
+                if category=="pets" then
+                    suffix=(p.mega_neon and "m" or p.neon and "n" or "")..(p.flyable and "f" or "")..(p.rideable and "r" or "")
+                end
+                local row
+                if type(name)=="string" then
+                    local base=lower(name):gsub("_"," "):gsub("%s+"," ")
+                    row=prices[base..(suffix=="" and "" or " "..suffix)]
+                end
+                if row then
+                    sum+=math.round(row[1]*1000000)*count
+                    known+=count
+                else missing+=count end
+            end
+        end
+        return sum/1000000,known,missing
+    end
+    local busy=false
+    listen(version.Activated,function()
+        if busy then return end
+        busy=true
+        version.Text="Считаю…"
+        local ok,value,known,missing=pcall(function()
+            local storage=game:GetService("ReplicatedStorage")
+            local fsys=storage:FindFirstChild("Fsys")
+            local function getModule(name)
+                local direct=storage:FindFirstChild(name,true)
+                if direct and direct:IsA("ModuleScript") then
+                    local loaded,result=pcall(require,direct)
+                    if loaded and type(result)=="table" then return result end
+                end
+                if fsys then return require(fsys).load(name) end
+            end
+            local data=getModule("ClientData")
+            local bag=data and data.get("inventory")
+            assert(type(bag)=="table" and type(bag.pets)=="table","Инвентарь недоступен")
+            local loaded,db=pcall(getModule,"InventoryDB")
+            return inventoryTotal(bag,loaded and db or {},CONFIG.Prices)
+        end)
+        busy=false
+        if not alive then return end
+        if not ok then
+            version.Text="Нет данных · ↻"
+            warn("[Adopt] "..tostring(value))
+            return
+        end
+        local amount=string.format("%.6f",value):gsub("0+$",""):gsub("%.$","")
+        version.Text=amount.." Shark\n"..(missing>0 and ("Без цены "..missing) or ("Учтено "..known)).." · ↻"
+    end)
+end
 local estimate=element(frame,"TextLabel","Цены • "..Market.date,323,49,nil,white,14)
 estimate.TextWrapped=true
 local function offerBox(y,label)
